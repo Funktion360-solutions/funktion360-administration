@@ -1,0 +1,31 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createProviderReadService} from "../src/lib/development/provider-read-service.mjs";
+import {createGitHubDataEngine} from "../src/lib/development/github-data-engine.mjs";
+import {fixture as f,mockTransport} from "./fixtures/github-data.mjs";
+import {demoRepositories,readDemoRepositories} from "../src/lib/development/demo-repositories.mjs";
+const names=["fixture/a","fixture/b"];
+function setup(config={}){
+ let now=Date.parse("2026-01-01T10:00:00Z"),calls=0,source=true;
+ const make=rs=>({state:"fresh",reason:null,observedAt:new Date(now).toISOString(),repositories:rs.map(name=>({name}))});
+ const s=createProviderReadService({installationId:1,allowedRepositories:names,authorize:async context=>context,checkSource:async()=>source,readProvider:async rs=>{calls++;return make(rs)},clock:()=>now,...config});
+ return {...s,make,calls:()=>calls,source:x=>source=x,time:x=>now+=x};
+}
+const auth=(rs=names,id=1)=>({authorized:true,installationId:id,repositories:rs});
+test("cache exact scope and rechecks source on hits",async()=>{const s=setup();assert.equal((await s.read(auth())).cache,"miss");assert.equal((await s.read(auth())).cache,"hit");assert.equal(s.calls(),1);assert.deepEqual((await s.read(auth([names[1]]))).repositories,[{name:names[1]}]);assert.equal(s.calls(),2);s.source(false);assert.equal((await s.read(auth())).state,"denied");s.source(true);assert.equal((await s.read(auth())).cache,"miss")});
+test("separate installation instances have separate cache",async()=>{const a=setup(),b=setup({installationId:2});await a.read(auth());assert.equal((await b.read(auth())).state,"denied");assert.equal((await b.read(auth(names,2))).cache,"miss")});
+test("bad scope denied before provider",async()=>{const s=setup();for(const x of [null,auth(["fixture/c"]),auth([names[0],names[0]]),auth(names,2)])assert.equal((await s.read(x)).state,"denied");assert.equal(s.calls(),0)});
+test("expiry reloads without stale fallback",async()=>{const s=setup({ttlMs:1000});await s.read(auth());s.time(1001);assert.equal((await s.read(auth())).cache,"miss");assert.equal(s.calls(),2)});
+test("provider denial clears all cached scopes",async()=>{let deny=false;const s=setup({readProvider:async rs=>deny?{state:"denied"}:s.make(rs)});await s.read(auth());deny=true;assert.equal((await s.read(auth([names[0]]))).state,"denied");deny=false;assert.equal((await s.read(auth())).cache,"miss")});
+test("source check failure after read discards candidate",async()=>{let checks=0;const s=setup({checkSource:async()=>++checks===1});const x=await s.read(auth());assert.equal(x.state,"denied");assert.deepEqual(x.repositories,[])});
+test("scope narrowed during read denies entire result",async()=>{let n=0;const s=setup({authorize:async()=>auth(++n===1?names:[names[0]])});assert.equal((await s.read(auth())).state,"denied")});
+test("manual invalidation prevents in-flight response from repopulating cache",async()=>{let release;const started=new Promise(resolve=>{release=resolve});let finish;const hold=new Promise(resolve=>{finish=resolve});const s=setup({readProvider:async rs=>{release();await hold;return s.make(rs)}});const pending=s.read(auth());await started;s.invalidate();finish();assert.equal((await pending).state,"denied")});
+test("invalid source scope and future observation rejected",async()=>{for(const bad of [{state:"fresh",repositories:[{name:"fixture/c"}],observedAt:"2026-01-01T10:00:00Z"},{state:"fresh",repositories:names.map(name=>({name})),observedAt:"2027-01-01T00:00:00Z"}]){const s=setup({readProvider:async()=>bad});assert.equal((await s.read(auth())).state,"unavailable")}});
+test("return object mutations cannot affect cache",async()=>{const s=setup();const x=await s.read(auth());x.repositories[0].name="fixture/c";assert.equal((await s.read(auth())).repositories[0].name,names[0])});
+test("authorization and source timeout deny",async()=>{for(const config of [{authorize:()=>new Promise(()=>{})},{checkSource:()=>new Promise(()=>{})}]){const s=setup({...config,checkTimeoutMs:5});assert.equal((await s.read(auth())).state,"denied")}});
+test("provider timeout clears output",async()=>{const s=setup({readProvider:()=>new Promise(()=>{}),readTimeoutMs:5});assert.equal((await s.read(auth())).state,"unavailable")});
+test("cache has bounded number of exact scope entries",async()=>{const s=setup({maxEntries:1});await s.read(auth());await s.read(auth([names[0]]));assert.equal((await s.read(auth())).cache,"miss")});
+test("engine rejects changed repository identity",async()=>{let n=0;const mock=mockTransport({repository:()=>({status:200,item:{id:++n,full_name:f.repo,visibility:"private",default_branch:"main",archived:false}})});const read=createGitHubDataEngine({installationId:7,allowedRepositories:[f.repo],transport:mock.transport,checkInstallation:async()=>true});assert.equal((await read([f.repo])).state,"denied")});
+test("engine rejects changed branch heads",async()=>{let n=0;const mock=mockTransport({branches:()=>({status:200,items:[{name:"main",commit:{sha:++n===1?f.a:f.b},protected:true}],hasNext:false})});const read=createGitHubDataEngine({installationId:7,allowedRepositories:[f.repo],transport:mock.transport,checkInstallation:async()=>true});assert.equal((await read([f.repo])).reason,"source-changed")});
+test("engine rejects already aborted request",async()=>{const mock=mockTransport();const read=createGitHubDataEngine({installationId:7,allowedRepositories:[f.repo],transport:mock.transport,checkInstallation:async()=>true});const c=new AbortController();c.abort();assert.equal((await read([f.repo],{signal:c.signal})).reason,"cancelled");assert.equal(mock.calls.length,0)});
+test("synthetic explorer respects exact requested subset",async()=>{const x=await readDemoRepositories([demoRepositories[3]]);assert.equal(x.state,"fresh");assert.equal(x.repositories.length,1);assert.equal(x.repositories[0].name,demoRepositories[3]);assert.equal(x.repositories[0].ci.state,"observed_success")});

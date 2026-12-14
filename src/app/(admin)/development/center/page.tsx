@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { readDevelopmentCenter } from "@/lib/development/read-development-center";
 import type { CenterProduct, CenterState } from "@/lib/development/command-center-view.mjs";
 
@@ -35,7 +36,7 @@ export default async function DevelopmentCenterPage() {
           <h1 id="dc-title" className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">Development Center</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-[#60635c]">Din udviklingsportefølje, næste konkrete opgave og dokumenteret kildegrundlag.</p>
         </div>
-        <span className="rounded-full bg-[#202120] px-3 py-2 text-xs font-semibold text-[#CFFF69]">v0.5 · Read-only pilot</span>
+        <span className="rounded-full bg-[#202120] px-3 py-2 text-xs font-semibold text-[#CFFF69]">v0.9 · Read-only pilot</span>
       </header>
       <p className="rounded-xl border border-[#dedfd6] bg-white px-4 py-3 text-sm font-medium">Syntetiske demonstrationsdata. Ingen aktuelle produkt- eller GitHub-resultater. Ingen skrivehandlinger.</p>
       {!accessible ? (
@@ -51,6 +52,7 @@ export default async function DevelopmentCenterPage() {
             <a className={anchor} href="#dc-work-plan">Arbejdsplan</a>
             <a className={anchor} href="#dc-portfolio">Portefølje</a>
             <a className={anchor} href="#dc-source">Datakilde</a>
+            <Link className={anchor} prefetch={false} href="/development/center/repositories">Repository Explorer</Link>
           </nav>
           {historical && <p role="status" className="rounded-xl border border-[#a58b49] bg-[#fff9e7] px-4 py-3 text-sm">Forældet kilde: nedenstående oplysninger er historiske, ikke aktuelle anbefalinger.</p>}
           <article className="rounded-2xl bg-[#202120] p-6 text-[#F8F8F4] sm:p-8">

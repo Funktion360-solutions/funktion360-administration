@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createReadService } from "./read-service.mjs";
 import { createDemoSnapshot, DEMO_MODULE_PERMISSION, resolveDemoAccess } from "./demo-catalog.mjs";
 import { toCommandCenterView } from "./command-center-view.mjs";
+import { createProviderReadService, type RepositoryView } from "./provider-read-service.mjs";
+import { DEMO_INSTALLATION, demoRepositories, repositoryForProduct, readDemoRepositories } from "./demo-repositories.mjs";
 
 function pilotEnabled() {
   return process.env.FUNCTION360_DEVELOPMENT_CENTER_PILOT === "true";
@@ -22,8 +24,7 @@ export async function canShowDevelopmentCenter() {
   }
 }
 
-const read = createReadService({
-  authorize: async () => {
+async function authorizeDemo() {
     const supabase = await createClient();
     return resolveDemoAccess({
       checkModule: async () => {
@@ -39,7 +40,10 @@ const read = createReadService({
         return data;
       },
     });
-  },
+}
+
+const read = createReadService({
+  authorize: authorizeDemo,
   loadSnapshot: async () => createDemoSnapshot(),
 });
 
@@ -47,4 +51,22 @@ export async function readDevelopmentCenter() {
   if (!pilotEnabled()) return toCommandCenterView({status:404});
   // No request parameter, user identity or role is accepted from the browser.
   return toCommandCenterView(await read(undefined));
+}
+
+// Deliberately only the synthetic provider is wired. No REST/token callback here.
+const explorer = createProviderReadService({
+  installationId: DEMO_INSTALLATION,
+  allowedRepositories: demoRepositories,
+  authorize: async () => {
+    if (!pilotEnabled()) return null;
+    const access = await authorizeDemo();
+    return access ? {authorized:true,installationId:DEMO_INSTALLATION,repositories:access.allowedIds.map(repositoryForProduct)} : null;
+  },
+  checkSource: async () => pilotEnabled(),
+  readProvider: readDemoRepositories,
+});
+
+export async function readRepositoryExplorer(): Promise<RepositoryView> {
+  if (!pilotEnabled()) return {state:"disabled",reason:null,repositories:[],observedAt:null,cache:"none"};
+  return explorer.read(undefined);
 }

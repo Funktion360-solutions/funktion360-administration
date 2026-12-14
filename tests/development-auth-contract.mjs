@@ -77,8 +77,15 @@ try{
   const fault=session({failResource:true});r=await read(fault);assert.equal(r.status,200);noTasks(r);assert.ok(r.html.includes("Adgang afvist"));verifyPrivate(r);ok("resource RPC failure denies response");
   full.actor.grants=new Set(["development.read_demo_interface"]);r=await read(full);assert.equal(r.status,200);assert.ok(r.html.includes("DEMO-103"));for(const t of tasks.filter(x=>x!=="DEMO-103"))assert.ok(!r.html.includes(t));assert.ok(!r.html.includes("Serviceplatform"));verifyPrivate(r);ok("scope narrowed during warm cache");
   full.actor.module=false;r=await read(full);assert.equal(r.status,200);noTasks(r);assert.ok(r.html.includes("Adgang afvist"));verifyPrivate(r);ok("module revoked after warm cache");
+  const explorerPath="/development/center/repositories";
+  const repos=["service","platform","interface","docs","release"].map(x=>"fixture/demo-"+x);
+  const explorerFull=session();r=await read(explorerFull,explorerPath);assert.equal(r.status,200);for(const n of repos)assert.ok(r.html.includes(n),"Missing "+n);assert.ok(r.html.includes("Repository Explorer"));verifyPrivate(r);ok("explorer full scope and evidence");
+  r=await read(restricted,explorerPath);assert.equal(r.status,200);assert.ok(r.html.includes(repos[3]));for(const n of repos.filter(x=>x!==repos[3]))assert.ok(!r.html.includes(n));verifyPrivate(r);ok("explorer restricted scope after warm cache");
+  r=await read(empty,explorerPath);assert.equal(r.status,200);assert.ok(r.html.includes("Ingen repositories"));for(const n of repos)assert.ok(!r.html.includes(n));verifyPrivate(r);ok("explorer empty scope");
+  explorerFull.actor.module=false;r=await read(explorerFull,explorerPath+"?role=owner");assert.equal(r.status,200);assert.ok(r.html.includes("Adgang afvist"));for(const n of repos)assert.ok(!r.html.includes(n));verifyPrivate(r);ok("explorer revoked module no cached data");
   await stop();await start(false);
   const disabled=session();r=await read(disabled);assert.equal(r.status,200);noTasks(r);assert.ok(r.html.includes("Pilot deaktiveret"));assert.ok(!calls.some(x=>x.actor===disabled.actor.user.id&&x.permission?.startsWith("development.read")));verifyPrivate(r);ok("flag disabled: no module or resource permission lookup");
-  console.log("Authenticated contract checks: "+passed+"/10");
+  r=await read(disabled,explorerPath);assert.equal(r.status,200);assert.ok(r.html.includes("Pilot deaktiveret"));for(const n of repos)assert.ok(!r.html.includes(n));verifyPrivate(r);ok("explorer disabled flag");
+  console.log("Authenticated contract checks: "+passed+"/15");
 }catch(error){console.error(error.message);console.error(output.slice(-3000));process.exitCode=1}
 finally{await stop();mock.closeAllConnections();await new Promise(resolve=>mock.close(resolve))}

@@ -14,7 +14,7 @@ const empty=(state,reason)=>({state,reason,repositories:[],observedAt:null});
 const states=["queued","in_progress","completed","waiting","requested","pending"];
 const conclusions=["success","failure","cancelled","skipped","neutral","timed_out","action_required","stale","startup_failure"];
 const safeRepo=x=>{requireValid(x&&repoName(x.full_name)&&["public","private","internal"].includes(x.visibility)&&
-  (x.default_branch===null||ref(x.default_branch))&&typeof x.archived==="boolean");return {name:x.full_name,visibility:x.visibility,defaultBranch:x.default_branch,archived:x.archived}};
+  (x.default_branch===null||ref(x.default_branch))&&typeof x.archived==="boolean");return {name:x.full_name,visibility:x.visibility,defaultBranch:x.default_branch,archived:x.archived,repositoryId:positive(x.id)?x.id:null}};
 const safeBranch=x=>{requireValid(x&&ref(x.name)&&sha(x.commit?.sha)&&typeof x.protected==="boolean");return {name:x.name,head:x.commit.sha,protected:x.protected}};
 const safeCommit=x=>{requireValid(x&&sha(x.sha)&&date(x.commit?.committer?.date));return {sha:x.sha,committedAt:x.commit.committer.date}};
 const safePull=x=>{requireValid(x&&positive(x.number)&&sha(x.head?.sha)&&["open","closed"].includes(x.state)&&typeof x.draft==="boolean"&&date(x.updated_at));return {number:x.number,head:x.head.sha,state:x.state,draft:x.draft,updatedAt:x.updated_at}};
@@ -40,15 +40,19 @@ export function createGitHubDataEngine({installationId,allowedRepositories,trans
      allowedRepositories.length>maxRepositories||!positive(timeoutMs)||timeoutMs>60000||
      !positive(maxRequests)||maxRequests>2000||!positive(totalTimeoutMs)||totalTimeoutMs>120000||(historyPages!==null&&(!positive(historyPages)||historyPages>maxPages)))throw new TypeError("Invalid provider configuration");
   const approved=new Map(allowedRepositories.map(n=>[n.toLowerCase(),n]));
-  return async function read(requestedRepositories){
+  return async function read(requestedRepositories,{signal:externalSignal}={}){
     if(!Array.isArray(requestedRepositories)||requestedRepositories.length>maxRepositories||!requestedRepositories.every(repoName)||
        !unique(requestedRepositories,x=>x.toLowerCase())||requestedRepositories.some(n=>!approved.has(n.toLowerCase())))return empty("denied","scope");
     const scope=requestedRepositories.map(n=>approved.get(n.toLowerCase()));
     const controller=new AbortController();
     const signal=controller.signal;
+    const abort=()=>controller.abort();
+    if(externalSignal?.aborted)return empty("unavailable","cancelled");
+    externalSignal?.addEventListener("abort",abort,{once:true});
     const deadline=performance.now()+totalTimeoutMs;
     let requests=0;
     async function bounded(fn){
+      if(signal.aborted)fail("cancelled");
       const remaining=deadline-performance.now();
       if(remaining<=0)fail("timeout");
       let timer;
@@ -98,10 +102,20 @@ export function createGitHubDataEngine({installationId,allowedRepositories,trans
         // No supplied URLs, titles, user identities, commit messages, bodies or tokens are projected.
         repositories.push({...meta,defaultHead,branches,commits,pulls,runs,coverage:{branches:branchResult.coverage,commits:commitResult.coverage,pulls:pullResult.coverage,runs:runResult.coverage},ci:summarizeRuns(runs,defaultHead)});
       }
+      // Re-read identity and branch heads after the collection. This detects drift, not an atomic snapshot.
+      for(const row of repositories){
+        const meta=safeRepo((await request("repository",row.name)).item);
+        if(meta.name!==row.name||meta.repositoryId!==row.repositoryId||meta.visibility!==row.visibility)fail("source-access");
+        if(meta.defaultBranch!==row.defaultBranch||meta.archived!==row.archived)fail("source-changed");
+        const latest=(await pages("branches",row.name,safeBranch,b=>b.name)).rows;
+        const canonical=rows=>JSON.stringify([...rows].sort((a,b)=>a.name.localeCompare(b.name)));
+        if(canonical(latest)!==canonical(row.branches))fail("source-changed");
+      }
       await authorize();
+      if(signal.aborted)fail("cancelled");
       const now=clock();requireValid(Number.isFinite(now)&&now>=0&&now<=8640000000000000);
       return {state:"fresh",reason:null,repositories,observedAt:new Date(now).toISOString()};
-    }catch(e){const kind=e instanceof SourceError?e.kind:"invalid-source";return empty(kind==="source-access"?"denied":"unavailable",kind)}
-    finally{controller.abort()}
+    }catch(e){const kind=signal.aborted?"cancelled":e instanceof SourceError?e.kind:"invalid-source";return empty(kind==="source-access"?"denied":"unavailable",kind)}
+    finally{externalSignal?.removeEventListener("abort",abort);controller.abort()}
   };
 }

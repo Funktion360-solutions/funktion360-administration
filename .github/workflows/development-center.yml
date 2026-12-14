@@ -51,7 +51,7 @@ jobs:
           node -e "if(require('./node_modules/next/package.json').version !== '16.3.8') process.exit(1)"
           test -d node_modules/next/dist/docs
       - name: Targeted lint
-        run: npx --no-install eslint 'src/app/(admin)/development/center/page.tsx' src/lib/development src/components/admin/admin-sidebar.tsx
+        run: npx --no-install eslint 'src/app/(admin)/development/center' src/lib/development src/components/admin/admin-sidebar.tsx
       - run: npx --no-install tsc --noEmit
       - run: npm run build
       - name: Anonymous route regression smoke
