@@ -33,12 +33,12 @@ function summarizeRuns(runs,head){
 
 // transport receives fixed operation identifiers, never caller-controlled URLs.
 // checkInstallation must be a trusted, current authorization check for the exact scope.
-export function createGitHubDataEngine({installationId,allowedRepositories,transport,checkInstallation,clock=Date.now,maxPages=10,perPage=100,maxRepositories=20,timeoutMs=5000,maxRequests=200,totalTimeoutMs=30000}){
+export function createGitHubDataEngine({installationId,allowedRepositories,transport,checkInstallation,clock=Date.now,maxPages=10,perPage=100,maxRepositories=20,timeoutMs=5000,maxRequests=200,totalTimeoutMs=30000,historyPages=null}){
   if(!positive(installationId)||!Array.isArray(allowedRepositories)||!allowedRepositories.every(repoName)||!unique(allowedRepositories,x=>x.toLowerCase())||
      typeof transport!=="function"||typeof checkInstallation!=="function"||typeof clock!=="function"||
      !positive(maxPages)||maxPages>50||!positive(perPage)||perPage>100||!positive(maxRepositories)||maxRepositories>100||
      allowedRepositories.length>maxRepositories||!positive(timeoutMs)||timeoutMs>60000||
-     !positive(maxRequests)||maxRequests>2000||!positive(totalTimeoutMs)||totalTimeoutMs>120000)throw new TypeError("Invalid provider configuration");
+     !positive(maxRequests)||maxRequests>2000||!positive(totalTimeoutMs)||totalTimeoutMs>120000||(historyPages!==null&&(!positive(historyPages)||historyPages>maxPages)))throw new TypeError("Invalid provider configuration");
   const approved=new Map(allowedRepositories.map(n=>[n.toLowerCase(),n]));
   return async function read(requestedRepositories){
     if(!Array.isArray(requestedRepositories)||requestedRepositories.length>maxRepositories||!requestedRepositories.every(repoName)||
@@ -68,12 +68,14 @@ export function createGitHubDataEngine({installationId,allowedRepositories,trans
     };
     const pages=async(kind,repository,normalize,key,extra={})=>{
       const rows=[];
-      for(let page=1;page<=maxPages;page++){
+      const limit=kind==="branches"||historyPages===null?maxPages:historyPages;
+      for(let page=1;page<=limit;page++){
         const x=await request(kind,repository,{...extra,page,perPage});
         requireValid(Array.isArray(x.items)&&x.items.length<=perPage&&typeof x.hasNext==="boolean"&&(!x.hasNext||x.items.length>0));
         rows.push(...x.items.map(normalize));
         requireValid(unique(rows,key));
-        if(!x.hasNext)return rows;
+        if(!x.hasNext)return {rows,coverage:"complete"};
+        if(kind!=="branches"&&historyPages!==null&&page===limit)return {rows,coverage:"windowed"};
       }
       fail("pagination-limit");
     };
@@ -83,15 +85,18 @@ export function createGitHubDataEngine({installationId,allowedRepositories,trans
       for(const name of scope){
         const meta=safeRepo((await request("repository",name)).item);
         if(meta.name.toLowerCase()!==name.toLowerCase())fail("source-access");
-        const branches=await pages("branches",name,safeBranch,b=>b.name);
+        const branchResult=await pages("branches",name,safeBranch,b=>b.name);
+        const branches=branchResult.rows;
         const defaultHead=branches.find(b=>b.name===meta.defaultBranch)?.head??null;
         if(branches.length&&!defaultHead)fail("invalid-source");
-        const commits=defaultHead?await pages("commits",name,safeCommit,c=>c.sha,{head:defaultHead}):[];
+        const commitResult=defaultHead?await pages("commits",name,safeCommit,c=>c.sha,{head:defaultHead}):{rows:[],coverage:"complete"};
+        const commits=commitResult.rows;
         if(defaultHead&&commits[0]?.sha!==defaultHead)fail("invalid-source");
-        const pulls=await pages("pulls",name,safePull,p=>p.number);
-        const runs=await pages("runs",name,safeRun,r=>r.id);
+        const pullResult=await pages("pulls",name,safePull,p=>p.number);
+        const runResult=await pages("runs",name,safeRun,r=>r.id);
+        const pulls=pullResult.rows,runs=runResult.rows;
         // No supplied URLs, titles, user identities, commit messages, bodies or tokens are projected.
-        repositories.push({...meta,defaultHead,branches,commits,pulls,runs,ci:summarizeRuns(runs,defaultHead)});
+        repositories.push({...meta,defaultHead,branches,commits,pulls,runs,coverage:{branches:branchResult.coverage,commits:commitResult.coverage,pulls:pullResult.coverage,runs:runResult.coverage},ci:summarizeRuns(runs,defaultHead)});
       }
       await authorize();
       const now=clock();requireValid(Number.isFinite(now)&&now>=0&&now<=8640000000000000);
