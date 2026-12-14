@@ -9,6 +9,7 @@ on:
       - 'package-lock.json'
       - 'tests/development*.test.mjs'
       - 'tests/development-route-smoke.mjs'
+      - 'tests/development-auth-contract.mjs'
       - 'tests/fixtures/development-catalog.mjs'
       - '.github/workflows/development-center.yml'
   push:
@@ -33,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      NEXT_PUBLIC_SUPABASE_URL: https://example.invalid
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:3101
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: synthetic-ci-not-a-secret
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
@@ -64,3 +65,5 @@ jobs:
             sleep 1
           done
           node tests/development-route-smoke.mjs
+      - name: Authenticated route contract matrix (isolated mock)
+        run: node tests/development-auth-contract.mjs
