@@ -11,6 +11,7 @@ on:
       - 'tests/development-route-smoke.mjs'
       - 'tests/development-auth-contract.mjs'
       - 'tests/fixtures/development-catalog.mjs'
+      - 'tests/fixtures/github-data.mjs'
       - '.github/workflows/development-center.yml'
   push:
     branches:
