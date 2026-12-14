@@ -24,3 +24,33 @@ jobs:
         with:
           node-version: '22.16.0'
       - run: node --test tests/development*.test.mjs
+  next-guide-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read installed Next.js guides for the route integration
+        run: |
+          node -p "require('./node_modules/next/package.json').version"
+          python3 - <<'PY'
+          import pathlib
+          root = pathlib.Path('node_modules/next/dist/docs')
+          if not root.is_dir():
+              raise SystemExit('Installed Next.js guide directory absent')
+          topics = ['layouts-and-pages', 'server-and-client-components', 'authentication', 'data-security']
+          for topic in topics:
+              candidates = sorted(p for p in root.rglob('*.md*') if topic in p.stem and 'app' in p.parts[4:]) 
+              if not candidates:
+                  candidates = sorted(p for p in root.rglob('*.md*') if topic in p.stem)
+              if not candidates:
+                  raise SystemExit('Guide missing: ' + topic)
+              path = candidates[0]
+              print(f'\nGUIDE {path.relative_to(root)}\n')
+              print(path.read_text(encoding='utf-8')[:30000])
+          PY
