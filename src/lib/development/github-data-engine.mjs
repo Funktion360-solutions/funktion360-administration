@@ -1,10 +1,10 @@
 // Offline, injected transport contract. Not connected to the active DAL or GitHub.
-import {setTimeout as delay} from "node:timers/promises";
+import {performance} from "node:perf_hooks";
 const repoPattern=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const repoName=x=>typeof x==="string"&&x.length<=200&&repoPattern.test(x)&&x.split("/").every(p=>p!=="."&&p!=="..");
 const sha=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
-const ref=x=>typeof x==="string"&&x.length>0&&x.length<=240&&!/[\x00-\x20\x7f]/.test(x);
+const ref=x=>typeof x==="string"&&x.length>0&&x.length<=240&&[...x].every(c=>c.charCodeAt(0)>32&&c.charCodeAt(0)!==127);
 const date=x=>typeof x==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(x)&&Number.isFinite(Date.parse(x));
 const unique=(rows,key)=>new Set(rows.map(key)).size===rows.length;
 class SourceError extends Error {constructor(kind){super(kind);this.kind=kind}}
@@ -33,22 +33,32 @@ function summarizeRuns(runs,head){
 
 // transport receives fixed operation identifiers, never caller-controlled URLs.
 // checkInstallation must be a trusted, current authorization check for the exact scope.
-export function createGitHubDataEngine({installationId,allowedRepositories,transport,checkInstallation,clock=Date.now,maxPages=10,perPage=100,maxRepositories=20,timeoutMs=5000}){
+export function createGitHubDataEngine({installationId,allowedRepositories,transport,checkInstallation,clock=Date.now,maxPages=10,perPage=100,maxRepositories=20,timeoutMs=5000,maxRequests=200,totalTimeoutMs=30000}){
   if(!positive(installationId)||!Array.isArray(allowedRepositories)||!allowedRepositories.every(repoName)||!unique(allowedRepositories,x=>x.toLowerCase())||
      typeof transport!=="function"||typeof checkInstallation!=="function"||typeof clock!=="function"||
      !positive(maxPages)||maxPages>50||!positive(perPage)||perPage>100||!positive(maxRepositories)||maxRepositories>100||
-     allowedRepositories.length>maxRepositories||!positive(timeoutMs)||timeoutMs>60000)throw new TypeError("Invalid provider configuration");
+     allowedRepositories.length>maxRepositories||!positive(timeoutMs)||timeoutMs>60000||
+     !positive(maxRequests)||maxRequests>2000||!positive(totalTimeoutMs)||totalTimeoutMs>120000)throw new TypeError("Invalid provider configuration");
   const approved=new Map(allowedRepositories.map(n=>[n.toLowerCase(),n]));
-  async function bounded(fn,signal){return Promise.race([Promise.resolve().then(fn),delay(timeoutMs,undefined,{signal}).then(()=>fail("timeout"))])}
   return async function read(requestedRepositories){
     if(!Array.isArray(requestedRepositories)||requestedRepositories.length>maxRepositories||!requestedRepositories.every(repoName)||
        !unique(requestedRepositories,x=>x.toLowerCase())||requestedRepositories.some(n=>!approved.has(n.toLowerCase())))return empty("denied","scope");
     const scope=requestedRepositories.map(n=>approved.get(n.toLowerCase()));
     const controller=new AbortController();
     const signal=controller.signal;
-    const authorize=async()=>{try{if(await bounded(()=>checkInstallation({installationId,repositories:[...scope],signal}),signal)!==true)fail("source-access")}catch{fail("source-access")}};
+    const deadline=performance.now()+totalTimeoutMs;
+    let requests=0;
+    async function bounded(fn){
+      const remaining=deadline-performance.now();
+      if(remaining<=0)fail("timeout");
+      let timer;
+      try{return await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new SourceError("timeout")),Math.min(timeoutMs,remaining))})])}
+      finally{clearTimeout(timer)}
+    }
+    const authorize=async()=>{try{if(await bounded(()=>checkInstallation({installationId,repositories:[...scope],signal}))!==true)fail("source-access")}catch{fail("source-access")}};
     const request=async(kind,repository,extra={})=>{
-      let x;try{x=await bounded(()=>transport({installationId,kind,repository,signal,...extra}),signal)}catch(e){if(e instanceof SourceError)throw e;fail("transport")}
+      if(++requests>maxRequests)fail("request-budget");
+      let x;try{x=await bounded(()=>transport({installationId,kind,repository,signal,...extra}))}catch(e){if(e instanceof SourceError)throw e;fail("transport")}
       requireValid(x&&Number.isInteger(x.status));
       if([401,403,404].includes(x.status))fail("source-access");
       if(x.status===429)fail("rate-limit");
