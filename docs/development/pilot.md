@@ -1,0 +1,3 @@
+# Development Center fixture pilot
+
+Pure read-only projection; no real portfolio, network, credentials, UI route or auth changes. Run `node --test tests/development-projection.test.mjs`. Caller must supply trusted server-side authorized, revoked and allowedIds values; never take these from client inputs. Explicit scope is required even for owners. Source timestamp is preserved and stale data suppresses the recommendation. Existing /development CRM route is unchanged. Before route integration, inspect the installed Next.js documentation and approve permission mapping, resource scoping, cache policy and staging tests. This is not a production release.
