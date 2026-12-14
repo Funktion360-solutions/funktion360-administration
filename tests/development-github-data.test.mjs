@@ -1,0 +1,34 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createGitHubDataEngine} from "../src/lib/development/github-data-engine.mjs";
+import {fixture as f,mockTransport} from "./fixtures/github-data.mjs";
+function setup(overrides={},config={}){
+  const mock=mockTransport(overrides);
+  const read=createGitHubDataEngine({installationId:7,allowedRepositories:[f.repo],transport:mock.transport,checkInstallation:async()=>true,clock:()=>Date.parse(f.now),perPage:1,...config});
+  return {...mock,read};
+}
+test("reads complete repository metadata through bounded pagination",async()=>{const s=setup();const x=await s.read([f.repo]);assert.equal(x.state,"fresh");const p=x.repositories[0];assert.equal(p.defaultHead,f.a);assert.equal(p.branches.length,2);assert.equal(p.commits.length,2);assert.equal(p.pulls.length,1);assert.equal(p.runs.length,3);assert.ok(s.calls.every(c=>c.installationId===7&&c.repository===f.repo));assert.ok(s.calls.filter(c=>c.kind==="commits").every(c=>c.head===f.a))});
+test("latest push workflow on exact SHA only; not release proof",async()=>{const x=await setup().read([f.repo]);assert.deepEqual(x.repositories[0].ci,{state:"observed_success",observedWorkflows:1,requiredChecksVerified:false,releaseVerified:false})});
+test("failure on exact head detected",async()=>{const s=setup({runs:[{id:1,workflow_id:1,head_sha:f.a,status:"completed",conclusion:"failure",event:"push",updated_at:f.now}]});assert.equal((await s.read([f.repo])).repositories[0].ci.state,"observed_failure")});
+test("other SHA and PR-only checks do not prove push CI",async()=>{const s=setup({runs:[{id:1,workflow_id:1,head_sha:f.b,status:"completed",conclusion:"success",event:"push",updated_at:f.now},{id:2,workflow_id:1,head_sha:f.a,status:"completed",conclusion:"success",event:"pull_request",updated_at:f.now}]});assert.equal((await s.read([f.repo])).repositories[0].ci.state,"unknown")});
+test("pending and cancelled never green",async()=>{for(const [status,conclusion,expected] of [["in_progress",null,"pending"],["completed","cancelled","inconclusive"]]){const s=setup({runs:[{id:1,workflow_id:1,head_sha:f.a,status,conclusion,event:"push",updated_at:f.now}]});assert.equal((await s.read([f.repo])).repositories[0].ci.state,expected)}});
+test("no free text or identity in output",async()=>{const x=await setup().read([f.repo]);assert.ok(!JSON.stringify(x).includes("hidden"))});
+test("out of scope and duplicate requests denied before transport",async()=>{const s=setup();for(const scope of [["example/other"],[f.repo,f.repo.toUpperCase()],["https://example/demo"],["example/.."]])assert.equal((await s.read(scope)).state,"denied");assert.equal(s.calls.length,0)});
+test("empty scope produces empty result, no fetch",async()=>{const s=setup();assert.deepEqual((await s.read([])).repositories,[]);assert.equal(s.calls.length,0)});
+test("case normalized against explicit approved name",async()=>{const s=setup();assert.equal((await s.read(["EXAMPLE/DEMO"])).state,"fresh");assert.ok(s.calls.every(c=>c.repository===f.repo))});
+test("denied installation before transport",async()=>{const s=setup({},{checkInstallation:async()=>false});assert.equal((await s.read([f.repo])).state,"denied");assert.equal(s.calls.length,0)});
+test("installation revoked after read discards all results",async()=>{let calls=0;const s=setup({},{checkInstallation:async()=>++calls===1});const x=await s.read([f.repo]);assert.equal(x.state,"denied");assert.deepEqual(x.repositories,[])});
+test("access status 401/403/404 fails closed",async()=>{for(const status of [401,403,404]){const s=setup({runs:()=>({status})});const x=await s.read([f.repo]);assert.equal(x.state,"denied");assert.deepEqual(x.repositories,[])}});
+test("rate limit and upstream error never return partial data",async()=>{for(const [status,reason] of [[429,"rate-limit"],[503,"upstream"]]){const s=setup({runs:()=>({status})});const x=await s.read([f.repo]);assert.equal(x.reason,reason);assert.deepEqual(x.repositories,[])}});
+test("page limit fails without partial data",async()=>{const s=setup({},{maxPages:1});const x=await s.read([f.repo]);assert.equal(x.reason,"pagination-limit");assert.deepEqual(x.repositories,[])});
+test("duplicate pages rejected",async()=>{const s=setup({branches:()=>({status:200,items:[{name:"main",commit:{sha:f.a},protected:true}],hasNext:true})});assert.equal((await s.read([f.repo])).reason,"invalid-source")});
+test("malformed page rejected",async()=>{const s=setup({runs:()=>({status:200,items:[],hasNext:true})});assert.equal((await s.read([f.repo])).reason,"invalid-source")});
+test("repository mismatch denied",async()=>{const s=setup({repository:{item:{full_name:"example/other",visibility:"private",default_branch:"main",archived:false}}});assert.equal((await s.read([f.repo])).state,"denied")});
+test("empty repository does not invent head or request commits",async()=>{const s=setup({branches:[],pulls:[],runs:[]});const x=await s.read([f.repo]);assert.equal(x.repositories[0].defaultHead,null);assert.equal(x.repositories[0].ci.state,"unknown");assert.ok(!s.calls.some(c=>c.kind==="commits"))});
+test("head mismatch or invalid SHA rejected",async()=>{for(const sha of [f.b,"not-sha"]){const s=setup({commits:[{sha,commit:{committer:{date:f.now}}}]});assert.equal((await s.read([f.repo])).reason,"invalid-source")}});
+test("transport timeout bounded and no output",async()=>{const s=setup({repository:()=>new Promise(()=>{})},{timeoutMs:10});const x=await s.read([f.repo]);assert.equal(x.reason,"timeout");assert.deepEqual(x.repositories,[])});
+test("transport error sanitized",async()=>{const s=setup({repository:()=>{throw Error("hidden credential")}});const x=await s.read([f.repo]);assert.equal(x.reason,"transport");assert.ok(!JSON.stringify(x).includes("hidden"))});
+test("no cached data after source access revoked",async()=>{let allowed=true;const s=setup({},{checkInstallation:async()=>allowed});assert.equal((await s.read([f.repo])).state,"fresh");allowed=false;assert.deepEqual((await s.read([f.repo])).repositories,[])});
+test("invalid configuration rejected",()=>assert.throws(()=>createGitHubDataEngine({installationId:7,allowedRepositories:["example/.."],transport:async()=>{},checkInstallation:async()=>true})));
+test("global request budget discards partial collection",async()=>{const s=setup({},{maxRequests:2});const x=await s.read([f.repo]);assert.equal(x.reason,"request-budget");assert.deepEqual(x.repositories,[]);assert.equal(s.calls.length,2)});
+test("global deadline caps a slow multi-page collection",async()=>{const s=setup({branches:async()=>{await new Promise(r=>setTimeout(r,40));return {status:200,items:[],hasNext:false}}},{timeoutMs:1000,totalTimeoutMs:15});const x=await s.read([f.repo]);assert.ok(["timeout","source-access"].includes(x.reason));assert.deepEqual(x.repositories,[])});

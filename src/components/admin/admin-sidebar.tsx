@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { adminNavigation } from "@/lib/navigation/admin-navigation";
 import { LogoutButton } from "@/components/admin/logout-button";
+import { canShowDevelopmentCenter } from "@/lib/development/read-development-center";
 
 type AdminSidebarProps = {
   staff: {
@@ -10,9 +11,10 @@ type AdminSidebarProps = {
   };
 };
 
-export function AdminSidebar({
+export async function AdminSidebar({
   staff,
 }: AdminSidebarProps) {
+  const showDevelopmentCenter = await canShowDevelopmentCenter();
   return (
     <aside className="flex h-screen w-72 shrink-0 flex-col border-r border-white/10 bg-[#202120] text-white">
       <div className="border-b border-white/10 px-6 py-6">
@@ -36,6 +38,12 @@ export function AdminSidebar({
 
       <nav className="flex-1 overflow-y-auto px-3 py-5">
         <div className="space-y-6">
+          {showDevelopmentCenter && (
+            <div>
+              <p className="mb-2 px-3 font-mono text-[10px] uppercase tracking-[0.18em] text-white/55">Udvikling</p>
+              <Link href="/development/center" prefetch={false} className="block rounded-lg px-3 py-2 text-sm font-medium text-[#cfff69] hover:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-[#cfff69]">Development Center</Link>
+            </div>
+          )}
           {adminNavigation.map((group) => (
             <div key={group.label}>
               <p className="mb-2 px-3 font-mono text-[10px] uppercase tracking-[0.18em] text-white/35">

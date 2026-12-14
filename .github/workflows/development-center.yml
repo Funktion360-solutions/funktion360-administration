@@ -1,0 +1,70 @@
+name: Development Center unit tests
+on:
+  pull_request:
+    paths:
+      - 'src/lib/development/**'
+      - 'src/app/(admin)/development/center/**'
+      - 'src/components/admin/admin-sidebar.tsx'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tests/development*.test.mjs'
+      - 'tests/development-route-smoke.mjs'
+      - 'tests/development-auth-contract.mjs'
+      - 'tests/fixtures/development-catalog.mjs'
+      - 'tests/fixtures/github-data.mjs'
+      - '.github/workflows/development-center.yml'
+  push:
+    branches:
+      - 'feat/development-center-projection-v01'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - run: node --test tests/development*.test.mjs
+  next-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:3101
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: synthetic-ci-not-a-secret
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.16.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify installed Next version and route guides
+        run: |
+          node -e "if(require('./node_modules/next/package.json').version !== '16.3.8') process.exit(1)"
+          test -d node_modules/next/dist/docs
+      - name: Targeted lint
+        run: npx --no-install eslint 'src/app/(admin)/development/center' src/lib/development src/components/admin/admin-sidebar.tsx
+      - run: npx --no-install tsc --noEmit
+      - run: npm run build
+      - name: Anonymous route regression smoke
+        env:
+          FUNCTION360_DEVELOPMENT_CENTER_PILOT: 'true'
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3100 > /tmp/dc-next.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:3100/login; then break; fi
+            sleep 1
+          done
+          node tests/development-route-smoke.mjs
+      - name: Authenticated route contract matrix (isolated mock)
+        run: node tests/development-auth-contract.mjs
