@@ -8,6 +8,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'tests/development*.test.mjs'
+      - 'tests/development-route-smoke.mjs'
       - 'tests/fixtures/development-catalog.mjs'
       - '.github/workflows/development-center.yml'
   push:
@@ -51,3 +52,15 @@ jobs:
         run: npx --no-install eslint 'src/app/(admin)/development/center/page.tsx' src/lib/development src/components/admin/admin-sidebar.tsx
       - run: npx --no-install tsc --noEmit
       - run: npm run build
+      - name: Anonymous route regression smoke
+        env:
+          FUNCTION360_DEVELOPMENT_CENTER_PILOT: 'true'
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3100 > /tmp/dc-next.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:3100/login; then break; fi
+            sleep 1
+          done
+          node tests/development-route-smoke.mjs
