@@ -63,6 +63,16 @@ jobs:
           run_sql tests/sql/service-center-bootstrap.sql
           run_sql database/drafts/service-center-schema.sql
           run_sql tests/sql/service-center-contract.sql
+          run_sql database/drafts/service-center-vendor-write.sql
+          run_sql tests/sql/service-center-vendor-write-contract.sql
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -c "insert into service_center_private.scopes(id,name) values ('30000000-0000-0000-0000-000000000001','Synthetic'); insert into service_center_private.vendors(scope_id,name,category) values ('30000000-0000-0000-0000-000000000001','Synthetic','Demo')"
+          if run_sql database/drafts/service-center-vendor-write-rollback.sql > /tmp/ssc-vendor-rollback.log 2>&1; then
+            echo "Vendor rollback unexpectedly accepted nonempty inventory"; exit 1
+          fi
+          grep -F 'SSC vendor rollback refused: inventory or audit is not empty' /tmp/ssc-vendor-rollback.log
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -Atc "select count(*) from service_center_private.vendors" | grep -Fx 1
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -c "delete from service_center_private.vendors; delete from service_center_private.scopes"
+          run_sql database/drafts/service-center-vendor-write-rollback.sql
           # A rollback must refuse even a single persisted scope.
           docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -c "insert into service_center_private.scopes(name) values ('Synthetic rollback guard')"
           if run_sql database/drafts/service-center-rollback.sql > /tmp/ssc-rollback.log 2>&1; then
