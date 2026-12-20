@@ -7,6 +7,8 @@ on:
       - 'src/lib/auth/**'
       - 'src/lib/supabase/**'
       - 'tests/service-center*.mjs'
+      - 'tests/sql/service-center-*.sql'
+      - 'database/drafts/service-center-*.sql'
       - 'package*.json'
       - '.github/workflows/service-center.yml'
   workflow_dispatch:
@@ -33,3 +35,34 @@ jobs:
       - run: npx --no-install tsc --noEmit
       - run: npm run build
       - run: node tests/service-center-auth-contract.mjs
+
+  postgres-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.7
+        env:
+          POSTGRES_DB: ssc_test
+          POSTGRES_PASSWORD: local-only-synthetic
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ssc_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run standalone PostgreSQL draft and isolation contract
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          run_sql() { docker exec -i "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 < "$1"; }
+          run_sql tests/sql/service-center-bootstrap.sql
+          run_sql database/drafts/service-center-schema.sql
+          run_sql tests/sql/service-center-contract.sql
+          run_sql database/drafts/service-center-rollback.sql
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -Atc "select to_regnamespace('service_center_private') is null" | grep -Fx t
+          echo 'PASS rollback removes only the isolated draft schema'
