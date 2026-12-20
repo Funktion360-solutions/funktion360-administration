@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { serviceCenterEnabled } from "@/lib/service-center/read";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { createClient } from "@/lib/supabase/server";
 
@@ -178,6 +180,11 @@ export default async function IntegrationsPage() {
         <div className="rounded-full border border-black/10 bg-white px-4 py-2 font-mono text-[11px] text-black/50">
           {systems.length} systemer registreret
         </div>
+        {serviceCenterEnabled() && (
+          <Link href="/systems/service-center" prefetch={false} className="rounded-xl bg-[#202120] px-4 py-2 text-sm font-medium text-[#cfff69] focus-visible:outline-2 focus-visible:outline-offset-2">
+            Service &amp; Subscription Center
+          </Link>
+        )}
       </div>
 
       {error ? (
