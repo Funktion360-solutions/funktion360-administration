@@ -63,6 +63,15 @@ jobs:
           run_sql tests/sql/service-center-bootstrap.sql
           run_sql database/drafts/service-center-schema.sql
           run_sql tests/sql/service-center-contract.sql
+          # A rollback must refuse even a single persisted scope.
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -c "insert into service_center_private.scopes(name) values ('Synthetic rollback guard')"
+          if run_sql database/drafts/service-center-rollback.sql > /tmp/ssc-rollback.log 2>&1; then
+            echo "Rollback unexpectedly accepted nonempty inventory"; exit 1
+          fi
+          grep -F 'SSC rollback refused: inventory is not empty' /tmp/ssc-rollback.log
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -Atc "select count(*) from service_center_private.scopes" | grep -Fx 1
+          echo 'PASS rollback refuses nonempty inventory'
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -c "delete from service_center_private.scopes"
           run_sql database/drafts/service-center-rollback.sql
           docker exec "$PG_CONTAINER" psql -X -U postgres -d ssc_test -v ON_ERROR_STOP=1 -Atc "select to_regnamespace('service_center_private') is null" | grep -Fx t
           echo 'PASS rollback removes only the isolated draft schema'

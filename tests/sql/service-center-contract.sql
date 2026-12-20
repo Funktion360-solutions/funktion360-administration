@@ -151,6 +151,22 @@ do $$ begin
   raise notice 'PASS scope revocation with same claims';
 end $$;
 reset role;
+insert into service_center_private.scope_access values('30000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001');
+delete from crm.fixture_permissions where auth_user_id='20000000-0000-0000-0000-000000000001';
+set local role authenticated;
+do $$ begin
+  if exists(select 1 from service_center_private.services) then raise exception 'permission revocation failure';end if;
+  raise notice 'PASS dedicated permission revoked with same claims';
+end $$;
+reset role;
+insert into crm.fixture_permissions values('20000000-0000-0000-0000-000000000001','service_center.read');
+update crm.staff_users set status='inactive' where id='10000000-0000-0000-0000-000000000001';
+set local role authenticated;
+do $$ begin
+  if exists(select 1 from service_center_private.services) then raise exception 'staff revocation failure';end if;
+  raise notice 'PASS staff inactive with same claims';
+end $$;
+reset role;
 set local role anon;
 do $$ begin
   begin
